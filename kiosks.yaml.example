@@ -44,7 +44,7 @@ kiosks:
     ip: ecaz.inxaos.com
     ssh_user: damon
     ssh_key_env: ECAZ_SSH_KEY
-    kiosk_url: "https://loft-dashboard.k8s.inxaos.com/"
+    kiosk_url: "https://loft-dashboard.k8s.inxaos.com/ecaz/"
 
   # kitchen:
   #   ip: 192.168.2.xxx
