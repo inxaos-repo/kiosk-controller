@@ -39,6 +39,13 @@ kiosks:
       network: "https://grafana.k8s.inxaos.com/d/network-traffic?kiosk&refresh=30s"
       certs: "https://grafana.k8s.inxaos.com/d/certs-ingress?kiosk&refresh=30s"
 
+  # A kiosk that only accepts SSH keys: ssh_key_env names an env var with the private key.
+  ecaz:
+    ip: ecaz.inxaos.com
+    ssh_user: damon
+    ssh_key_env: ECAZ_SSH_KEY
+    kiosk_url: "https://loft-dashboard.k8s.inxaos.com/ecaz/"
+
   # kitchen:
   #   ip: 192.168.2.xxx
   #   ssh_user: damon

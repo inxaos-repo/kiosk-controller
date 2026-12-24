@@ -122,6 +122,8 @@ When a request arrives within the cooldown window, the daemon returns **429 Too 
 
 The env file is loaded by systemd (`EnvironmentFile=`) and read by the daemon at request time. Passwords are never stored in the YAML config — only the env var name is there.
 
+A kiosk that only accepts SSH keys has `ssh_key_env` instead of `ssh_password_env`: the name of an env var that holds the private key (OpenSSH format, no passphrase).
+
 ## Running
 
 ### Docker (production, via Ansible)
@@ -176,6 +178,5 @@ The automation **"Wallach Kiosk - Wake on Loft Motion"** (created 2026-05-09) cu
 ## Future work
 
 - **Kitchen kiosk**: The kitchen display uses Fully Kiosk Browser which has its own LAN-accessible REST API — a different code path. See [homelab-infra#163](https://github.com/inxaos-repo/homelab-infra/issues/163).
-- **Key-based SSH**: Currently only password auth is implemented. Add `ssh_key_path` support.
 - **Screen power control**: `POST /kiosk-screen/<name>?state=on|off` via `vcgencmd`.
 - **Multi-tab support**: Allow targeting a specific tab by URL pattern.

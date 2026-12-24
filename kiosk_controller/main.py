@@ -182,16 +182,7 @@ async def _ssh_get(kiosk: dict[str, Any], path: str) -> bytes:
     ip = kiosk["ip"]
     user = kiosk.get("ssh_user", "damon")
     port_devtools = kiosk.get("devtools_port", 9222)
-    password = _resolve_password(kiosk)
-
-    connect_kwargs: dict[str, Any] = {
-        "host": ip,
-        "username": user,
-        "known_hosts": None,  # Skip host key check — homelab internal trust
-    }
-    if password:
-        connect_kwargs["password"] = password
-        connect_kwargs["preferred_auth"] = "password"
+    connect_kwargs = _connect_kwargs(ip, user, kiosk)
 
     async with asyncssh.connect(**connect_kwargs) as conn:
         result = await conn.run(
@@ -249,16 +240,7 @@ async def _ssh_exec(kiosk: dict[str, Any], command: str) -> tuple[int, str, str]
     """
     ip = kiosk["ip"]
     user = kiosk.get("ssh_user", "damon")
-    password = _resolve_password(kiosk)
-
-    connect_kwargs: dict[str, Any] = {
-        "host": ip,
-        "username": user,
-        "known_hosts": None,
-    }
-    if password:
-        connect_kwargs["password"] = password
-        connect_kwargs["preferred_auth"] = "password"
+    connect_kwargs = _connect_kwargs(ip, user, kiosk)
 
     # Wrap the command so wlr-randr / wayland tools find the compositor.
     # `id -u` gives the user's UID, which is where systemd puts the runtime dir.
@@ -285,16 +267,7 @@ async def _ssh_ws_send(kiosk: dict[str, Any], ws_url: str, message: dict) -> Non
     ip = kiosk["ip"]
     user = kiosk.get("ssh_user", "damon")
     port_devtools = kiosk.get("devtools_port", 9222)
-    password = _resolve_password(kiosk)
-
-    connect_kwargs: dict[str, Any] = {
-        "host": ip,
-        "username": user,
-        "known_hosts": None,
-    }
-    if password:
-        connect_kwargs["password"] = password
-        connect_kwargs["preferred_auth"] = "password"
+    connect_kwargs = _connect_kwargs(ip, user, kiosk)
 
     # Extract the WS path from the full WS URL returned by DevTools.
     # ws_url looks like: ws://127.0.0.1:9222/devtools/page/<id>
@@ -313,6 +286,25 @@ async def _ssh_ws_send(kiosk: dict[str, Any], ws_url: str, message: dict) -> Non
                         await asyncio.wait_for(ws.receive(), timeout=3.0)
                     except asyncio.TimeoutError:
                         pass  # Timeout is fine — command was sent
+
+
+def _connect_kwargs(ip: str, user: str, kiosk: dict[str, Any]) -> dict[str, Any]:
+    """asyncssh options for a kiosk: its SSH key if it has one, else its password."""
+    kwargs: dict[str, Any] = {
+        "host": ip,
+        "username": user,
+        "known_hosts": None,  # Skip host key check — homelab internal trust
+    }
+    if key_env := kiosk.get("ssh_key_env"):
+        key = os.environ.get(key_env, "")
+        if not key:
+            raise RuntimeError(f"environment variable {key_env} holds no SSH key")
+        kwargs["client_keys"] = [asyncssh.import_private_key(key)]
+        kwargs["preferred_auth"] = "publickey"
+    elif password := _resolve_password(kiosk):
+        kwargs["password"] = password
+        kwargs["preferred_auth"] = "password"
+    return kwargs
 
 
 def _resolve_password(kiosk: dict[str, Any]) -> str | None:
