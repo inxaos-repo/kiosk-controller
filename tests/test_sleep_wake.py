@@ -133,7 +133,7 @@ async def test_sleep_passes_wlr_randr_off_command(client, monkeypatch):
     async def fake_ssh_exec_capture(kiosk, command):
         captured["command"] = command
         captured["kiosk_ip"] = kiosk["ip"]
-        return (0, "", "")
+        return (0, "  Enabled: no\n", "")
 
     monkeypatch.setattr(kc, "_ssh_exec", fake_ssh_exec_capture)
 
@@ -156,7 +156,7 @@ async def test_wake_passes_wlr_randr_on_command(client, monkeypatch):
 
     async def fake_ssh_exec_capture(kiosk, command):
         captured["command"] = command
-        return (0, "", "")
+        return (0, "  Enabled: yes\n", "")
 
     monkeypatch.setattr(kc, "_ssh_exec", fake_ssh_exec_capture)
 
@@ -181,3 +181,45 @@ def test_sleep_wake_command_constants_are_defined():
     assert "--off" in kc.SLEEP_COMMAND
     assert "wlr-randr" in kc.WAKE_COMMAND
     assert "--on" in kc.WAKE_COMMAND
+
+
+# -----------------------------------------------------------------------------
+# The answer follows the real output state, not the command's exit code
+# -----------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "path, listing, status",
+    [
+        ("sleep", "HDMI-A-1\n  Enabled: no\n", 200),
+        ("sleep", "HDMI-A-1\n  Enabled: yes\n", 503),
+        ("sleep", "HDMI-A-1\n  Enabled: no\nHDMI-A-2\n  Enabled: yes\n", 503),
+        ("sleep", "", 503),
+        ("wake", "HDMI-A-1\n  Enabled: yes\n", 200),
+        ("wake", "HDMI-A-1\n  Enabled: no\n", 503),
+        ("wake", "", 503),
+    ],
+)
+async def test_status_follows_the_real_output(client, monkeypatch, path, listing, status):
+    from kiosk_controller import main as kc
+
+    async def fake(kiosk, command):
+        return (0, listing, "")
+
+    monkeypatch.setattr(kc, "_ssh_exec", fake)
+    resp = await client.post(f"/kiosk-{path}/wallach", headers={"Authorization": "Bearer test-token"})
+    assert resp.status == status
+    assert ("error" in await resp.json()) == (status != 200)
+
+
+async def test_silent_kiosk_is_a_failure(client, monkeypatch):
+    import asyncio
+
+    from kiosk_controller import main as kc
+
+    async def fake(kiosk, command):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(kc, "_ssh_exec", fake)
+    monkeypatch.setattr(kc, "SCREEN_TIMEOUT_SECONDS", 0.05)
+    resp = await client.post("/kiosk-sleep/wallach", headers={"Authorization": "Bearer test-token"})
+    assert resp.status == 503
+    assert "no answer" in (await resp.json())["error"]

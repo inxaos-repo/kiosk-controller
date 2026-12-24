@@ -30,6 +30,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from typing import Any
 
@@ -220,14 +221,22 @@ async def _ssh_get(kiosk: dict[str, Any], path: str) -> bytes:
 # future shape is a per-kiosk `wlr_output` field in kiosks.yaml. Not implemented
 # in this version — single-monitor kiosks (the only kind we have today) are
 # handled correctly by the iteration.
+#
+# The pipelines hide a failing first wlr-randr, and a compositor can refuse a change
+# quietly. So each command ends by listing the outputs again, and _set_screen believes
+# only that list.
+_THEN_LIST = " && sleep 1 && wlr-randr"
 SLEEP_COMMAND = (
     "wlr-randr | awk '/^[A-Z]/ {output=$1} /Enabled: yes/ {print output}' "
-    "| xargs -r -I{} wlr-randr --output {} --off"
+    "| xargs -r -I{} wlr-randr --output {} --off" + _THEN_LIST
 )
 WAKE_COMMAND = (
     "wlr-randr | awk '/^[A-Z]/ {print $1}' "
-    "| xargs -r -I{} wlr-randr --output {} --on"
+    "| xargs -r -I{} wlr-randr --output {} --on" + _THEN_LIST
 )
+
+# Below Home Assistant's own 10 s limit, so it gets our answer and not a timeout.
+SCREEN_TIMEOUT_SECONDS = 8.0
 
 
 async def _ssh_exec(kiosk: dict[str, Any], command: str) -> tuple[int, str, str]:
@@ -506,6 +515,41 @@ async def handle_show_alias(request: web.Request) -> web.Response:
     return resp
 
 
+async def _set_screen(name: str, kiosk: dict[str, Any], on: bool) -> web.Response:
+    """Turn the screen on or off and answer 200 only if the outputs really are."""
+    verb, flag = ("wake", "--on") if on else ("sleep", "--off")
+    log.info("%s request for kiosk=%s", verb, name)
+
+    def failed(error: str, status: int = 503, **extra: Any) -> web.Response:
+        log.error("%s failed for kiosk=%s: %s %s", verb, name, error, extra.get("stderr", ""))
+        return web.json_response({"error": error, "kiosk": name, **extra}, status=status)
+
+    try:
+        exit_status, stdout, stderr = await asyncio.wait_for(
+            _ssh_exec(kiosk, WAKE_COMMAND if on else SLEEP_COMMAND), SCREEN_TIMEOUT_SECONDS
+        )
+    except asyncssh.Error as e:
+        return failed(f"SSH error: {e}")
+    except (asyncio.TimeoutError, TimeoutError):
+        return failed(f"no answer from the kiosk within {SCREEN_TIMEOUT_SECONDS:g} s")
+    except OSError as e:
+        return failed(f"SSH connection failed: {e}")
+    except Exception as e:  # pylint: disable=broad-except
+        log.exception("Unexpected error for kiosk=%s", name)
+        return failed(str(e), status=500)
+
+    if exit_status != 0:
+        return failed(f"wlr-randr {flag} failed (exit {exit_status})", stderr=stderr.strip())
+    states = re.findall(r"^\s*Enabled: (yes|no)\s*$", stdout, re.MULTILINE)
+    if not states:
+        return failed("the kiosk lists no screen output")
+    if any((state == "yes") != on for state in states):
+        return failed(f"the screen is still {'off' if on else 'on'}")
+
+    log.info("%s kiosk=%s", "woke" if on else "slept", name)
+    return web.json_response({"woken" if on else "slept": True, "kiosk": name})
+
+
 async def handle_sleep(request: web.Request) -> web.Response:
     """Turn the kiosk's screen OFF via `wlr-randr ... --off`.
 
@@ -522,34 +566,7 @@ async def handle_sleep(request: web.Request) -> web.Response:
     if throttled is not None:
         return throttled
 
-    log.info("sleep request for kiosk=%s", name)
-    try:
-        exit_status, stdout, stderr = await _ssh_exec(kiosk, SLEEP_COMMAND)
-        if exit_status != 0:
-            log.error(
-                "wlr-randr --off failed for kiosk=%s exit=%d stderr=%s",
-                name, exit_status, stderr.strip(),
-            )
-            return web.json_response(
-                {
-                    "error": f"wlr-randr --off failed (exit {exit_status})",
-                    "stderr": stderr.strip(),
-                    "kiosk": name,
-                },
-                status=503,
-            )
-        log.info("slept kiosk=%s", name)
-        return web.json_response({"slept": True, "kiosk": name})
-
-    except asyncssh.DisconnectError as e:
-        log.error("SSH disconnect for kiosk=%s: %s", name, e)
-        return web.json_response({"error": f"SSH error: {e}"}, status=503)
-    except (ConnectionRefusedError, OSError) as e:
-        log.error("SSH connection failed for kiosk=%s: %s", name, e)
-        return web.json_response({"error": f"SSH connection failed: {e}"}, status=503)
-    except Exception as e:  # pylint: disable=broad-except
-        log.exception("Unexpected error for kiosk=%s", name)
-        return web.json_response({"error": str(e)}, status=500)
+    return await _set_screen(name, kiosk, on=False)
 
 
 async def handle_wake(request: web.Request) -> web.Response:
@@ -568,34 +585,7 @@ async def handle_wake(request: web.Request) -> web.Response:
     if throttled is not None:
         return throttled
 
-    log.info("wake request for kiosk=%s", name)
-    try:
-        exit_status, stdout, stderr = await _ssh_exec(kiosk, WAKE_COMMAND)
-        if exit_status != 0:
-            log.error(
-                "wlr-randr --on failed for kiosk=%s exit=%d stderr=%s",
-                name, exit_status, stderr.strip(),
-            )
-            return web.json_response(
-                {
-                    "error": f"wlr-randr --on failed (exit {exit_status})",
-                    "stderr": stderr.strip(),
-                    "kiosk": name,
-                },
-                status=503,
-            )
-        log.info("woke kiosk=%s", name)
-        return web.json_response({"woken": True, "kiosk": name})
-
-    except asyncssh.DisconnectError as e:
-        log.error("SSH disconnect for kiosk=%s: %s", name, e)
-        return web.json_response({"error": f"SSH error: {e}"}, status=503)
-    except (ConnectionRefusedError, OSError) as e:
-        log.error("SSH connection failed for kiosk=%s: %s", name, e)
-        return web.json_response({"error": f"SSH connection failed: {e}"}, status=503)
-    except Exception as e:  # pylint: disable=broad-except
-        log.exception("Unexpected error for kiosk=%s", name)
-        return web.json_response({"error": str(e)}, status=500)
+    return await _set_screen(name, kiosk, on=True)
 
 
 async def handle_status(request: web.Request) -> web.Response:
