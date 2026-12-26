@@ -45,7 +45,7 @@ All endpoints except `/healthz` require `Authorization: Bearer <token>`.
 The `/kiosk-sleep` + `/kiosk-wake` pair implements real screen-off / screen-on via `wlr-randr` (the [`wlr-output-management-v1`](https://wayland.app/protocols/wlr-output-management-unstable-v1) CLI). HA decides when:
 
 1. **Sleep:** HA's `wallach_kiosk_sleep_on_loft_idle_*` automation fires when the loft motion sensor has been off for ≥ 15 min → `POST /kiosk-sleep/<name>` → the daemon SSHes in and runs `wlr-randr --output <name> --off` for each enabled output → HDMI output goes to standby → monitor sleeps.
-2. **Wake:** HA's `wallach_kiosk_motion_wake_*` automation fires on any loft motion → `POST /kiosk-wake/<name>` → the daemon SSHes in and runs `wlr-randr --output <name> --on` for each output → monitor wakes back up.
+2. **Wake:** HA's `wallach_kiosk_motion_wake_*` automation fires on any loft motion → `POST /kiosk-wake/<name>` → the daemon SSHes in and runs `wlr-randr --output <name> --on` for each output that is not already on (an output that is on is left alone, because `--on` makes it blink) → monitor wakes back up.
 3. **Dashboard state preserved.** Wake does NOT change the URL — whatever was on screen at sleep time is what shows on wake. If you want "go home," call `/kiosk-reset/<name>` explicitly.
 
 The daemon does not track "is the kiosk awake right now" — that's HA's job. The daemon just exposes the two verbs.

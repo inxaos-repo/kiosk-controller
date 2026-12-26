@@ -223,3 +223,82 @@ async def test_silent_kiosk_is_a_failure(client, monkeypatch):
     resp = await client.post("/kiosk-sleep/wallach", headers={"Authorization": "Bearer test-token"})
     assert resp.status == 503
     assert "no answer" in (await resp.json())["error"]
+
+
+# -----------------------------------------------------------------------------
+# WAKE_COMMAND in a real shell, against a fake wlr-randr that records its calls
+# -----------------------------------------------------------------------------
+FAKE_WLR_RANDR = """#!/bin/sh
+cd "$(dirname "$0")"
+if [ $# -eq 0 ]; then
+  [ -e broken ] && { echo "failed to connect to display" >&2; exit 1; }
+  for f in out.*; do
+    [ -e "$f" ] || continue
+    echo "${f#out.} \\"HP Inc. HP P241v (${f#out.})\\""
+    echo "  Make: HP Inc."
+    state=$(cat "$f")
+    [ -n "$state" ] && echo "  Enabled: $state"
+    echo "  Modes:"
+    echo "    1920x1080 px, 60.000000 Hz (preferred, current)"
+  done
+  exit 0
+fi
+echo "$*" >> calls
+echo yes > "out.$2"
+"""
+
+
+@pytest.mark.parametrize(
+    "outputs, turned_on, status",
+    [
+        ({"HDMI-A-1": "yes"}, [], 200),
+        ({"HDMI-A-1": "no"}, ["HDMI-A-1"], 200),
+        ({"HDMI-A-1": "yes", "HDMI-A-2": "yes"}, [], 200),
+        ({"HDMI-A-1": "yes", "HDMI-A-2": "no"}, ["HDMI-A-2"], 200),
+        ({"HDMI-A-1": "no", "HDMI-A-2": "yes"}, ["HDMI-A-1"], 200),
+        ({"HDMI-A-1": "no", "HDMI-A-2": "no"}, ["HDMI-A-1", "HDMI-A-2"], 200),
+        # State missing or unknown: turned on, as before.
+        ({"HDMI-A-1": ""}, ["HDMI-A-1"], 200),
+        ({"HDMI-A-1": "", "HDMI-A-2": "yes"}, ["HDMI-A-1"], 200),
+        ({"HDMI-A-1": "yes", "HDMI-A-2": ""}, ["HDMI-A-2"], 200),
+        ({"HDMI-A-1": "maybe"}, ["HDMI-A-1"], 200),
+        # Nothing listed, or wlr-randr itself fails: xargs gets no input.
+        ({}, [], 503),
+        (None, [], 503),
+    ],
+)
+@pytest.mark.parametrize("kiosk", ["wallach", "ecaz"])
+async def test_wake_turns_on_only_what_is_off(
+    client, monkeypatch, tmp_path, caplog, kiosk, outputs, turned_on, status
+):
+    import os
+    import subprocess
+
+    from kiosk_controller import main as kc
+
+    script = tmp_path / "wlr-randr"
+    script.write_text(FAKE_WLR_RANDR)
+    script.chmod(0o755)
+    if outputs is None:
+        (tmp_path / "broken").touch()
+    for name, state in (outputs or {}).items():
+        (tmp_path / f"out.{name}").write_text(state)
+
+    async def real_shell(_kiosk, command):
+        env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+        r = subprocess.run(["sh", "-c", command], capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout, r.stderr
+
+    monkeypatch.setattr(kc, "_ssh_exec", real_shell)
+    monkeypatch.setattr(kc, "get_kiosk", lambda name: {"ip": "192.0.2.1"})
+    with caplog.at_level("INFO", logger="kiosk-controller"):
+        resp = await client.post(
+            f"/kiosk-wake/{kiosk}", headers={"Authorization": "Bearer test-token"}
+        )
+
+    assert resp.status == status
+    calls = tmp_path / "calls"
+    ran = calls.read_text().splitlines() if calls.exists() else []
+    assert ran == [f"--output {name} --on" for name in turned_on]
+    if status == 200:
+        assert f"turned_on={','.join(turned_on) or 'none (already on)'}" in caplog.text
