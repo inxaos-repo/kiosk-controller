@@ -204,9 +204,10 @@ async def _ssh_get(kiosk: dict[str, Any], path: str) -> bytes:
 # protocol) instead of wlopm (which uses the latter).
 #
 # wlr-randr doesn't have wlopm's '*' wildcard for "all outputs," so we iterate:
-# for sleep, list every enabled output and turn it off; for wake, list every
-# output (enabled or not) and turn it on. Idempotent on either side: turning
-# an already-off output off is a no-op, and same for on.
+# for sleep, list every enabled output and turn it off; for wake, turn on every
+# output that isn't already on. `--on` is NOT a no-op on an output that is on: it
+# sets the mode again and the monitor can blink, and Home Assistant repeats the wake
+# every 5 minutes. An output without a readable "Enabled:" line is turned on anyway.
 #
 # For kiosks with multiple monitors where only ONE should be controlled, the
 # future shape is a per-kiosk `wlr_output` field in kiosks.yaml. Not implemented
@@ -222,8 +223,11 @@ SLEEP_COMMAND = (
     "| xargs -r -I{} wlr-randr --output {} --off" + _THEN_LIST
 )
 WAKE_COMMAND = (
-    "wlr-randr | awk '/^[A-Z]/ {print $1}' "
-    "| xargs -r -I{} wlr-randr --output {} --on" + _THEN_LIST
+    "wlr-randr | awk '"
+    "function flush() { if (output != \"\" && state != \"yes\") print output } "
+    "/^[A-Z]/ {flush(); output=$1; state=\"\"} /^ *Enabled:/ {state=$2} END {flush()}' "
+    # -t names each command it runs on stderr, so the log can say what was changed.
+    "| xargs -r -t -I{} wlr-randr --output {} --on" + _THEN_LIST
 )
 
 # Below Home Assistant's own 10 s limit, so it gets our answer and not a timeout.
@@ -538,7 +542,11 @@ async def _set_screen(name: str, kiosk: dict[str, Any], on: bool) -> web.Respons
     if any((state == "yes") != on for state in states):
         return failed(f"the screen is still {'off' if on else 'on'}")
 
-    log.info("%s kiosk=%s", "woke" if on else "slept", name)
+    if on:
+        changed = re.findall(r"^wlr-randr --output (\S+) --on\s*$", stderr, re.MULTILINE)
+        log.info("woke kiosk=%s turned_on=%s", name, ",".join(changed) or "none (already on)")
+    else:
+        log.info("slept kiosk=%s", name)
     return web.json_response({"woken" if on else "slept": True, "kiosk": name})
 
 
@@ -566,7 +574,7 @@ async def handle_wake(request: web.Request) -> web.Response:
 
     Intended to be called by HA's motion-wake automation. Preserves whatever
     dashboard was showing before the kiosk slept — does NOT reset to canonical.
-    Idempotent — running on an already-on screen is a no-op.
+    Idempotent — outputs that are already on are left alone, so they don't blink.
     """
     name = request.match_info["name"]
     kiosk = get_kiosk(name)
